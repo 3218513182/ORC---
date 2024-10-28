@@ -1,86 +1,118 @@
-from PIL import ImageGrab
-import pytesseract
+from PIL import ImageGrab, ImageEnhance, ImageFilter
 import time
 import threading
 import re
+import os
+from RapidOCR_api import OcrAPI
+from src.elsearch import searchAnswer
+from src.searchAnswer import load_questions, find_similar_questions
 
-from src.SearchAnswer import get_answers, find_best_matches, question_bank
+testImgPath = r""
+ocrPath = "../RapidOCR-json_v0.2.0/RapidOCR-json.exe"
 
-# 手动指定 Tesseract 的路径（如果需要）
-pytesseract.pytesseract.tesseract_cmd = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
+# 初始化OCR API
+ocr_api = OcrAPI(ocrPath)
+
+
+def query_handler(text):
+    """当检测到文本变化时调用的处理函数。"""
+    print(f"检测到的新文本:\n{text}\n{'-' * 50}")
+
+    # 读取题目数据
+    json_file = r"..\data\formatted_answer.json"
+    questions = load_questions(json_file)
+
+    # 查找与新文本相似的题目
+    similar_questions = find_similar_questions(questions, text)
+
+    # 打印相似问题及其相似度和答案
+    if similar_questions:
+        print("找到相似的题目:")
+        for question, answer, score in similar_questions:
+            answer_str = ', '.join(answer)  # 将答案列表转换为字符串
+            print(f"问题: {question} | 答案: {answer_str} | 相似度: {score:.2f}")
+    else:
+        print("未找到相似的题目。")
+
+
+def preprocess_image(image):
+    """对图像进行灰度、对比度增强和去噪处理，提高OCR准确率。"""
+    image = image.convert('L')  # 灰度处理
+    image = ImageEnhance.Contrast(image).enhance(2)  # 增强对比度
+    image = image.filter(ImageFilter.MedianFilter())  # 中值滤波去噪
+    return image
 
 
 def clean_text(text):
-    """清理文本：去掉多余空格、换行符和无用字符，并删除指定内容"""
-    text = re.sub(r'\s+', ' ', text).strip()  # 移除多余的空格和换行符
-    text = re.sub(r'^.*\d{13} , \w+', '', text)  # 删除指定的前缀内容
-    text = re.sub(r'图 手机 试题 库 系统.*$', '', text)  # 删除指定的后缀内容
+    """清理文本，删除无关内容并标准化格式。"""
+    text = re.sub(r'\s+', ' ', text).strip()  # 去除多余空格与换行
+    text = re.sub(r'^.*\d{13} , \w+', '', text)  # 去掉指定前缀
+    text = re.sub(r'图 手机 试题 库 系统.*$', '', text)  # 去掉指定后缀
     return text
 
 
-def is_significantly_different(old_text, new_text, threshold=0.8):
-    """判断两个文本是否有显著差异（基于相似度）"""
+def is_different(old_text, new_text, threshold=0.8):
+    """判断两个文本是否有显著差异。"""
     if old_text == new_text:
         return False
 
     old_words = set(old_text.split())
     new_words = set(new_text.split())
-    common_words = old_words.intersection(new_words)
+    common_words = old_words & new_words
     similarity = len(common_words) / max(len(old_words), len(new_words)) if old_words else 0
+    return similarity < threshold
 
-    return similarity < threshold  # 相似度低于阈值时返回True
 
+def monitor_screen(region, interval=0.5):
+    """监控屏幕指定区域的文字变化，并调用处理函数。"""
+    previous_text = ""
 
-def query_function(text):
-    """查询函数：当检测到文字变化时调用"""
-    cleaned_text = clean_text(text)
-    matches, similarities = find_best_matches(cleaned_text, question_bank)
-
-    print(f"查询函数调用，检测到的新文字:\n{cleaned_text}\n")
-
-    if not matches or similarities[0] < 0.1:  # 如果没有找到匹配或相似度低于阈值
-        print("警告：与输入题目相似度过低，未找到合适的匹配。")
-        if matches:
-            print("可能的答案为：")
-            for match in matches:
-                print(match['answer'])
-    else:
-        print("匹配到的题目:")
-        for match in matches:  # 确保 match 是一个字典
-            print(match['question'])
-        print("\n可能的答案:")
-        answers = get_answers(matches)
-        for answer in answers:
-            print(answer)
-    print(f"\n{'-' * 50}")
-
-def capture_and_detect_change(left, top, right, bottom, interval=0.25):
-    """实时监控指定区域的文字，当文字内容发生变化时调用查询函数"""
-    previous_text = ""  # 保存上一次的OCR结果
+    i = 1  #第一次识别，输出内容
 
     while True:
-        # 截取当前区域
-        current_screenshot = ImageGrab.grab(bbox=(left, top, right, bottom))
-        # 使用 OCR 提取文字并清理
-        current_text = clean_text(pytesseract.image_to_string(current_screenshot, lang='eng+chi_sim'))
+        try:
+            # 截屏并处理图像
+            screenshot = ImageGrab.grab(bbox=region)
+            processed_image = preprocess_image(screenshot)
 
-        # 如果文字内容发生显著变化，调用查询函数
-        if is_significantly_different(previous_text, current_text):
-            previous_text = current_text  # 更新为当前内容
-            query_function(current_text)
+            # 保存临时图像文件
+            temp_image_path = "../data/temp_image.png"
+            processed_image.save(temp_image_path)
 
-        time.sleep(interval)
+            # 提取文本
+            ocr_result = ocr_api.run(temp_image_path)  # 使用OCR API提取文本
+            if ocr_result["code"] == 100:
+                new_text = " ".join([line['text'] for line in ocr_result["data"]])  # 合并识别到的文本
+            else:
+                new_text = ""  # 如果识别失败，设置为空字符串
+
+            cleaned_text = clean_text(new_text)
+
+            if i == 0 :
+                i += 1
+                query_handler(cleaned_text)
+
+            # 判断文本是否变化显著
+            if is_different(previous_text, cleaned_text):
+                previous_text = cleaned_text  # 更新前一次的文本
+                query_handler(cleaned_text)  # 调用处理函数
+
+            time.sleep(interval)  # 控制检测频率
+        except Exception as e:
+            print(f"监控过程中出现错误: {e}")
+            break
 
 
 if __name__ == "__main__":
-    # 启动 OCR 监控线程
-    ocr_thread = threading.Thread(target=capture_and_detect_change, args=(0, 0, 758, 1365, 2.0))
-    ocr_thread.daemon = True  # 设置为守护线程，主程序退出时自动结束
+    # 创建监控线程并启动
+    region = (0, 0, 753, 1100)  # 监控区域
+    ocr_thread = threading.Thread(target=monitor_screen, args=(region, 2.0))
+    ocr_thread.daemon = True  # 设置为守护线程
     ocr_thread.start()
 
-    print("开始实时监控... 按 Ctrl+C 停止程序")
+    print("开始监控... 按 Ctrl+C 停止程序")
     try:
         while True:
-            time.sleep(100)  # 保持主线程运行
+            time.sleep(1)  # 保持主线程运行
     except KeyboardInterrupt:
-        print("\n已停止实时监控")
+        print("\n监控已停止")
