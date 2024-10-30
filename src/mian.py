@@ -1,11 +1,12 @@
+import os
 from PIL import ImageGrab, ImageEnhance, ImageFilter
 import time
 import threading
 import re
-import os
 from RapidOCR_api import OcrAPI
-from src.elsearch import searchAnswer
-from src.searchAnswer import load_questions, find_similar_questions
+from searchAnswer import load_questions, find_similar_questions
+import yaml
+
 
 testImgPath = r""
 ocrPath = "../RapidOCR-json_v0.2.0/RapidOCR-json.exe"
@@ -16,7 +17,7 @@ ocr_api = OcrAPI(ocrPath)
 
 def query_handler(text):
     """当检测到文本变化时调用的处理函数。"""
-    print(f"检测到的新文本:\n{text}\n{'-' * 50}")
+    print(f"检测到的新文本:\n{text}\n{'-' * 500}")
 
     # 读取题目数据
     json_file = r"..\data\formatted_answer.json"
@@ -104,8 +105,25 @@ def monitor_screen(region, interval=0.5):
 
 
 if __name__ == "__main__":
+
+    # 获取当前脚本目录
+    current_dir = os.path.dirname(__file__)
+
+    # 构造 config.yaml 的相对路径
+    config_path = os.path.join(current_dir, "..", "config.yaml")
+
+    # 读取配置文件，指定编码为 utf-8
+    with open(config_path, "r", encoding='utf-8') as file:
+        config = yaml.safe_load(file)
+
+    # 获取 region 值
+    left_x = config['region']['left']['x']
+    left_y = config['region']['left']['y']
+    right_x = config['region']['right']['x']
+    right_y = config['region']['right']['y']
+
     # 创建监控线程并启动
-    region = (0, 0, 753, 1100)  # 监控区域
+    region = (left_x, left_y,right_x,  right_y)  # 监控区域
     ocr_thread = threading.Thread(target=monitor_screen, args=(region, 2.0))
     ocr_thread.daemon = True  # 设置为守护线程
     ocr_thread.start()
